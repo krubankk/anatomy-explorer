@@ -7,12 +7,13 @@
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:Arial,sans-serif;overflow:hidden;background:#f0f4f8}
-#loading{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#fff;padding:30px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.1);text-align:center;z-index:100;min-width:300px}
-#loading h2{color:#333;margin-bottom:15px}
+#loading{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#fff;padding:30px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.1);text-align:center;z-index:100;min-width:350px;max-width:500px}
+#loading h2{color:#333;margin-bottom:15px;font-size:18px}
 #load-status{color:#666;font-size:14px;margin:10px 0}
-#load-error{color:#d32f2f;font-size:12px;margin-top:10px;display:none}
-#app{display:flex;height:100vh;display:none}
-#app.ready{display:flex}
+#load-error{color:#d32f2f;font-size:12px;margin-top:10px}
+#load-error.hidden{display:none}
+#app{display:flex;height:100vh}
+#app.hidden{display:none}
 #sidebar{width:240px;min-width:240px;background:#fff;border-right:1px solid #e0e0e0;display:flex;flex-direction:column;box-shadow:2px 0 8px rgba(0,0,0,.08)}
 #sidebar h1{padding:14px 16px;font-size:15px;color:#1a1a2e;border-bottom:1px solid #e0e0e0}
 #sidebar h1 span{font-size:11px;display:block;color:#888;font-weight:400;margin-top:2px}
@@ -24,8 +25,15 @@ body{font-family:Arial,sans-serif;overflow:hidden;background:#f0f4f8}
 #sim-btn:disabled{opacity:.5;cursor:not-allowed}
 #info{padding:12px 14px;border-top:1px solid #e0e0e0;font-size:12px;color:#555;min-height:80px;line-height:1.6;overflow-y:auto}
 #info h3{font-size:13px;color:#1a1a2e;margin-bottom:4px}
-#canvas-wrap{flex:1;position:relative;background:#eaf4ff}
-canvas{display:block}
+#info p{margin:5px 0}
+#canvas-wrap{flex:1;position:relative;background:#eaf4ff;display:flex;align-items:center;justify-content:center}
+#fallback-content{text-align:center;padding:20px;max-width:600px}
+#fallback-content h2{color:#1a73e8;margin-bottom:20px}
+.organ-card{background:#f5f5f5;border-left:4px solid #1a73e8;padding:12px;margin:10px 0;text-align:left;cursor:pointer;border-radius:4px;transition:all .2s}
+.organ-card:hover{background:#e8f0fe;transform:translateX(5px)}
+.organ-card h4{margin:5px 0;color:#1a1a2e;font-size:13px}
+.organ-card p{margin:5px 0;color:#666;font-size:11px}
+canvas{display:block;width:100%;height:100%}
 #tooltip{display:none;position:absolute;background:rgba(0,0,0,.75);color:#fff;border-radius:6px;padding:5px 10px;font-size:12px;pointer-events:none;z-index:5}
 </style>
 </head>
@@ -33,10 +41,10 @@ canvas{display:block}
 <div id="loading">
   <h2>⏳ Loading Anatomy Explorer...</h2>
   <p id="load-status">Initializing...</p>
-  <p id="load-error"></p>
+  <p id="load-error" class="hidden"></p>
 </div>
 
-<div id="app">
+<div id="app" class="hidden">
   <div id="sidebar">
     <h1>Anatomy Explorer<span>สำรวจระบบอวัยวะมนุษย์ 3D</span></h1>
     <div id="menu"></div>
@@ -46,275 +54,459 @@ canvas{display:block}
   <div id="canvas-wrap">
     <canvas id="c"></canvas>
     <div id="tooltip"></div>
+    <div id="fallback-content" class="hidden">
+      <h2>📱 Interactive Organ Browser</h2>
+      <p style="margin-bottom:20px;color:#666">3D mode unavailable. Click on organs below to learn more:</p>
+      <div id="fallback-organs"></div>
+    </div>
   </div>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/OrbitControls.js"></script>
-
 <script>
+// Configuration
+const CONFIG = {
+  MAX_LOAD_TIME: 10000,
+  CDN_URLS: [
+    'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js',
+    'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js'
+  ],
+  ORBIT_URLS: [
+    'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/OrbitControls.js',
+    'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js'
+  ]
+};
+
+const DOM = {
+  loading: document.getElementById('loading'),
+  app: document.getElementById('app'),
+  status: document.getElementById('load-status'),
+  error: document.getElementById('load-error'),
+  menu: document.getElementById('menu'),
+  canvas: document.getElementById('c'),
+  wrap: document.getElementById('canvas-wrap'),
+  simBtn: document.getElementById('sim-btn'),
+  info: document.getElementById('info'),
+  fallbackContent: document.getElementById('fallback-content'),
+  fallbackOrgans: document.getElementById('fallback-organs')
+};
+
 const updateStatus = (msg) => {
-  document.getElementById('load-status').textContent = msg;
+  DOM.status.textContent = msg;
   console.log(msg);
 };
 
 const showError = (msg) => {
-  const errorEl = document.getElementById('load-error');
-  errorEl.textContent = '❌ ' + msg;
-  errorEl.style.display = 'block';
+  DOM.error.textContent = '⚠️ ' + msg;
+  DOM.error.classList.remove('hidden');
   console.error(msg);
 };
 
-// Check if libraries loaded with timeout
-const checkLibrariesWithTimeout = () => {
-  return new Promise((resolve, reject) => {
-    let attempts = 0;
-    const maxAttempts = 30; // 15 seconds max
+const hideLoading = () => {
+  DOM.loading.style.display = 'none';
+  DOM.app.classList.remove('hidden');
+};
 
-    const check = () => {
-      if (typeof THREE !== 'undefined') {
-        if (typeof THREE.OrbitControls !== 'undefined' || window.OrbitControls) {
-          resolve();
-        } else if (attempts < maxAttempts) {
-          attempts++;
-          setTimeout(check, 500);
-        } else {
-          reject('OrbitControls failed to load');
-        }
-      } else if (attempts < maxAttempts) {
-        attempts++;
-        setTimeout(check, 500);
-      } else {
-        reject('Three.js failed to load from CDN');
-      }
+// Fallback: 2D mode without Three.js
+const initFallbackMode = (systems) => {
+  updateStatus('✓ Fallback mode active');
+  
+  DOM.wrap.style.background = '#fff';
+  DOM.canvas.style.display = 'none';
+  DOM.fallbackContent.classList.remove('hidden');
+
+  let currentSystem = null;
+
+  const systemsList = Object.entries(systems);
+  const menu = DOM.menu;
+  menu.innerHTML = '';
+
+  systemsList.forEach(([key, sys]) => {
+    const btn = document.createElement('button');
+    btn.dataset.key = key;
+    btn.textContent = sys.name;
+    btn.onclick = () => {
+      currentSystem = sys;
+      document.querySelectorAll('#menu button').forEach(b => {
+        b.className = b.dataset.key === key ? 'active' : '';
+      });
+      displaySystemOrgans(sys);
     };
+    menu.appendChild(btn);
+  });
 
-    check();
+  const displaySystemOrgans = (sys) => {
+    DOM.fallbackOrgans.innerHTML = '';
+    DOM.info.innerHTML = `<h3>${sys.name}</h3><p>${sys.organs.length} อวัยวะ</p>`;
+    
+    sys.organs.forEach(organ => {
+      const card = document.createElement('div');
+      card.className = 'organ-card';
+      card.style.borderLeftColor = '#' + sys.color.toString(16).padStart(6, '0');
+      card.innerHTML = `<h4>${organ.name}</h4><p>${organ.fn}</p>`;
+      card.onclick = () => {
+        DOM.info.innerHTML = `<h3>${organ.name}</h3><p>${organ.fn}</p>`;
+      };
+      DOM.fallbackOrgans.appendChild(card);
+    });
+  };
+
+  DOM.simBtn.onclick = async () => {
+    if (!currentSystem) {
+      alert('Please select a system first');
+      return;
+    }
+    DOM.simBtn.disabled = true;
+    DOM.simBtn.textContent = '⏳ Running...';
+    const steps = ['🔴 Start', '🟡 Receive', '🟠 Process', '🔵 Respond', '🟢 Complete'];
+    for (let i = 0; i < steps.length; i++) {
+      DOM.info.innerHTML = `<h3>${steps[i]}</h3><p>Step ${i + 1}/${steps.length}</p>`;
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    DOM.simBtn.disabled = false;
+    DOM.simBtn.textContent = '▶ เริ่ม Simulation';
+  };
+
+  if (systemsList.length > 0) {
+    systemsList[0][1] && document.querySelector('[data-key="' + systemsList[0][0] + '"]').click();
+  }
+
+  hideLoading();
+};
+
+// 3D mode initialization
+const init3DMode = async () => {
+  if (typeof THREE === 'undefined') {
+    throw new Error('Three.js library failed to load');
+  }
+
+  const systems = {
+    digestive:{name:"ระบบย่อยอาหาร",color:0xff9800,organs:[
+      {name:"ปาก",fn:"เริ่มย่อยแป้งด้วยน้ำลายและฟัน",x:0,y:4,z:0,r:0.45},
+      {name:"หลอดอาหาร",fn:"ลำเลียงอาหารจากปากสู่กระเพาะ",x:0,y:2.5,z:0,r:0.3},
+      {name:"กระเพาะอาหาร",fn:"ย่อยโปรตีนด้วยกรด HCl และเอนไซม์",x:0,y:1,z:0,r:0.65},
+      {name:"ลำไส้เล็ก",fn:"ดูดซึมสารอาหาร 90% เข้าสู่กระแสเลือด",x:0,y:-1.5,z:0,r:0.55},
+      {name:"ลำไส้ใหญ่",fn:"ดูดซึมน้ำและขับกากอาหาร",x:0,y:-3.2,z:0,r:0.5}
+    ]},
+    respiratory:{name:"ระบบหายใจ",color:0x2196f3,organs:[
+      {name:"จมูก",fn:"กรองและทำความชื้นอากาศ",x:0,y:4.5,z:0,r:0.35},
+      {name:"หลอดลม",fn:"นำอากาศผ่านสู่ปอด",x:0,y:3,z:0,r:0.3},
+      {name:"ปอดซ้าย",fn:"แลกเปลี่ยน O₂/CO₂ มี 2 กลีบ",x:-1.5,y:1.5,z:0,r:0.7},
+      {name:"ปอดขวา",fn:"แลกเปลี่ยน O₂/CO₂ มี 3 กลีบ",x:1.5,y:1.5,z:0,r:0.75},
+      {name:"กะบังลม",fn:"กล้ามเนื้อหลักในการหายใจ",x:0,y:0,z:0,r:0.4}
+    ]},
+    circulatory:{name:"ระบบไหลเวียนเลือด",color:0xf44336,organs:[
+      {name:"หัวใจ",fn:"สูบฉีดเลือด ~5 ลิตร/นาที เต้น ~100,000 ครั้ง/วัน",x:0,y:2,z:0,r:0.75},
+      {name:"หลอดเลือดแดงใหญ่",fn:"นำเลือดที่มี O₂ ออกจากหัวใจ",x:1.2,y:0.5,z:0,r:0.35},
+      {name:"หลอดเลือดดำใหญ่",fn:"นำเลือดที่มี CO₂ เข้าสู่หัวใจ",x:-1.2,y:0.5,z:0,r:0.35},
+      {name:"เส้นเลือดฝอย",fn:"แลกเปลี่ยนสารอาหารกับเนื้อเยื่อ",x:0,y:-1.5,z:0,r:0.3}
+    ]},
+    nervous:{name:"ระบบประสาท",color:0x9c27b0,organs:[
+      {name:"สมองใหญ่",fn:"ความคิด ความจำ การเคลื่อนไหวโดยสมัครใจ",x:0,y:5,z:0,r:0.8},
+      {name:"สมองน้อย",fn:"การทรงตัวและประสานงานกล้ามเนื้อ",x:-0.8,y:3.8,z:0,r:0.45},
+      {name:"ก้านสมอง",fn:"ควบคุมหัวใจ การหายใจ และการกลืน",x:0,y:3,z:0,r:0.38},
+      {name:"ไขสันหลัง",fn:"ส่งสัญญาณระหว่างสมองและร่างกาย",x:0,y:1,z:0,r:0.25}
+    ]},
+    skeletal:{name:"ระบบโครงกระดูก",color:0xbdbdbd,organs:[
+      {name:"กะโหลกศีรษะ",fn:"ปกป้องสมอง ประกอบด้วย 22 ชิ้น",x:0,y:5.5,z:0,r:0.55},
+      {name:"กระดูกซี่โครง",fn:"ปกป้องหัวใจและปอด 12 คู่",x:0,y:2.5,z:0,r:0.65},
+      {name:"กระดูกสันหลัง",fn:"ค้ำจุนร่างกาย 33 ชิ้น",x:0,y:0.5,z:0,r:0.35},
+      {name:"กระดูกเชิงกราน",fn:"รองรับน้ำหนักและปกป้องอวัยวะอุ้งเชิงกราน",x:0,y:-1.5,z:0,r:0.55}
+    ]},
+    muscular:{name:"ระบบกล้ามเนื้อ",color:0xff5722,organs:[
+      {name:"กล้ามเนื้อหัวใจ",fn:"บีบตัวอัตโนมัติไม่หยุด ทนทานสูง",x:0,y:2.5,z:0,r:0.5},
+      {name:"กล้ามเนื้อต้นแขน",fn:"งอแขน — bicep และ tricep",x:-2,y:1.5,z:0,r:0.45},
+      {name:"กล้ามเนื้อหน้าท้อง",fn:"ปกป้องอวัยวะและรักษาท่าทาง",x:0,y:0,z:0,r:0.5},
+      {name:"กล้ามเนื้อต้นขา",fn:"รองรับน้ำหนักและเดิน/วิ่ง",x:0.8,y:-2.5,z:0,r:0.55}
+    ]},
+    endocrine:{name:"ระบบต่อมไร้ท่อ",color:0x4caf50,organs:[
+      {name:"ต่อมใต้สมอง",fn:"ควบคุมต่อมฮอร์โมนทั้งหมด — master gland",x:0,y:5,z:0,r:0.3},
+      {name:"ต่อมไทรอยด์",fn:"ควบคุมการเผาผลาญและพลังงาน",x:0,y:3.5,z:0,r:0.38},
+      {name:"ต่อมหมวกไต",fn:"ผลิตอะดรีนาลีน — สู้หรือหนี",x:-1.3,y:0.5,z:0,r:0.32},
+      {name:"ตับอ่อน",fn:"ผลิตอินซูลินและกลูคากอนควบคุมน้ำตาล",x:0.6,y:0,z:0,r:0.4},
+      {name:"ต่อมเพศ",fn:"ผลิตฮอร์โมนเพศชาย/หญิง",x:0,y:-2,z:0,r:0.35}
+    ]},
+    urinary:{name:"ระบบขับถ่าย",color:0x00bcd4,organs:[
+      {name:"ไตซ้าย",fn:"กรองเลือด 180 ลิตร/วัน ผลิตปัสสาวะ",x:-1.5,y:0.5,z:0,r:0.5},
+      {name:"ไตขวา",fn:"กรองเลือด 180 ลิตร/วัน ผลิตปัสสาวะ",x:1.5,y:0.5,z:0,r:0.5},
+      {name:"ท่อไต",fn:"ลำเลียงปัสสาวะจากไตสู่กระเพาะ",x:0,y:-0.8,z:0,r:0.2},
+      {name:"กระเพาะปัสสาวะ",fn:"เก็บปัสสาวะ 400–600 มล.",x:0,y:-2.2,z:0,r:0.48}
+    ]},
+    integumentary:{name:"ระบบผิวหนัง",color:0xffc107,organs:[
+      {name:"หนังกำพร้า",fn:"ชั้นนอกสุด ต่อต้านเชื้อโรค สร้าง melanin",x:0,y:3,z:0,r:0.5},
+      {name:"หนังแท้",fn:"มีเส้นประสาท หลอดเลือด ต่อมเหงื่อ",x:0,y:1,z:0,r:0.6},
+      {name:"ชั้นไขมัน",fn:"เก็บพลังงาน รักษาอุณหภูมิ กันกระแทก",x:0,y:-1,z:0,r:0.65}
+    ]},
+    reproductive:{name:"ระบบสืบพันธุ์",color:0xe91e63,organs:[
+      {name:"อวัยวะสืบพันธุ์",fn:"ผลิตเซลล์สืบพันธุ์สำหรับการสืบพันธุ์",x:0,y:-3,z:0,r:0.5}
+    ]}
+  };
+
+  updateStatus('⏳ Initializing 3D scene...');
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xeaf4ff);
+
+  const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 100);
+  camera.position.set(0, 2, 11);
+
+  const renderer = new THREE.WebGLRenderer({canvas: DOM.canvas, antialias:false, powerPreference: 'low-power'});
+  renderer.setPixelRatio(1);
+  renderer.shadowMap.enabled = false;
+
+  const OrbitControlsClass = window.OrbitControls || THREE.OrbitControls;
+  const controls = new OrbitControlsClass(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.minDistance = 4;
+  controls.maxDistance = 22;
+
+  scene.add(new THREE.AmbientLight(0xffffff, 1.6));
+  const dir = new THREE.DirectionalLight(0xffffff, 1.4);
+  dir.position.set(5, 8, 6);
+  dir.castShadow = false;
+  scene.add(dir);
+
+  let meshes = [], currentKey = null, simRunning = false;
+
+  function resize(){
+    const w = DOM.wrap.clientWidth, h = DOM.wrap.clientHeight;
+    camera.aspect = w/h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h, false);
+  }
+  resize();
+  new ResizeObserver(resize).observe(DOM.wrap);
+
+  function clearScene(){ meshes.forEach(m=>scene.remove(m)); meshes=[]; }
+
+  function loadSystem(key){
+    clearScene(); currentKey = key;
+    const sys = systems[key];
+    sys.organs.forEach(o=>{
+      const geometry = new THREE.SphereGeometry(o.r||0.5, 16, 16);
+      const material = new THREE.MeshStandardMaterial({color:sys.color, metalness:0.05, roughness:0.55});
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(o.x, o.y, o.z);
+      mesh.userData = o;
+      scene.add(mesh);
+      meshes.push(mesh);
+    });
+    DOM.info.innerHTML = `<h3>${sys.name}</h3><p>${sys.organs.length} อวัยวะ — คลิก sphere เพื่อดูรายละเอียด<br>ลากเมาส์หมุน | เลื่อนล้อซูม</p>`;
+    document.querySelectorAll('#menu button').forEach(b=>{
+      b.className = b.dataset.key===key ? 'active' : '';
+    });
+  }
+
+  const menu = DOM.menu;
+  menu.innerHTML = '';
+  for(const key in systems){
+    const btn = document.createElement('button');
+    btn.dataset.key = key;
+    btn.textContent = systems[key].name;
+    btn.onclick = ()=>loadSystem(key);
+    menu.appendChild(btn);
+  }
+
+  const raycaster = new THREE.Raycaster();
+  const mouse = new THREE.Vector2();
+  const tooltip = document.getElementById('tooltip');
+  let hovered = null;
+
+  DOM.canvas.addEventListener('mousemove', e=>{
+    const r = DOM.canvas.getBoundingClientRect();
+    mouse.x = ((e.clientX-r.left)/r.width)*2-1;
+    mouse.y = -((e.clientY-r.top)/r.height)*2+1;
+    raycaster.setFromCamera(mouse, camera);
+    const hits = raycaster.intersectObjects(meshes);
+    if(hits.length){
+      const o = hits[0].object.userData;
+      tooltip.style.display='block';
+      tooltip.style.left=(e.clientX-DOM.wrap.getBoundingClientRect().left+12)+'px';
+      tooltip.style.top=(e.clientY-DOM.wrap.getBoundingClientRect().top-30)+'px';
+      tooltip.textContent=o.name;
+      if(hovered!==hits[0].object){
+        if(hovered) hovered.material.emissive.setHex(0x000000);
+        hovered=hits[0].object;
+        hovered.material.emissive.setHex(0x333333);
+      }
+      DOM.canvas.style.cursor='pointer';
+    } else {
+      tooltip.style.display='none';
+      if(hovered){hovered.material.emissive.setHex(0x000000);hovered=null;}
+      DOM.canvas.style.cursor='default';
+    }
+  });
+
+  DOM.canvas.addEventListener('click', e=>{
+    const r = DOM.canvas.getBoundingClientRect();
+    mouse.x = ((e.clientX-r.left)/r.width)*2-1;
+    mouse.y = -((e.clientY-r.top)/r.height)*2+1;
+    raycaster.setFromCamera(mouse, camera);
+    const hits = raycaster.intersectObjects(meshes);
+    if(hits.length){
+      const o = hits[0].object.userData;
+      DOM.info.innerHTML = `<h3>${o.name}</h3><p>${o.fn}</p>`;
+    }
+  });
+
+  DOM.simBtn.onclick = async ()=>{
+    if(simRunning) return;
+    simRunning=true;
+    DOM.simBtn.disabled=true; 
+    DOM.simBtn.textContent='⏳ กำลังทำงาน...';
+    const steps=['🔴 เริ่มต้นระบบ','🟡 อวัยวะรับสัญญาณ','🟠 ประมวลผลข้อมูล','🔵 ส่งสัญญาณตอบสนอง','🟢 เสร็จสิ้น ✓'];
+    for(let i=0;i<steps.length;i++){
+      DOM.info.innerHTML = `<h3>${steps[i]}</h3><p>ขั้นตอน ${i+1}/${steps.length}</p>`;
+      meshes.forEach(m=>m.material.emissive.setHex(i===steps.length-1?0x002200:0x221100));
+      await new Promise(r=>setTimeout(r,1000));
+    }
+    meshes.forEach(m=>m.material.emissive.setHex(0x000000));
+    DOM.simBtn.disabled=false; 
+    DOM.simBtn.textContent='▶ เริ่ม Simulation';
+    simRunning=false;
+  };
+
+  function animate(){
+    requestAnimationFrame(animate);
+    controls.update();
+    meshes.forEach((m,i)=>{ m.rotation.y+=0.004+i*0.001; });
+    renderer.render(scene,camera);
+  }
+  animate();
+  loadSystem('digestive');
+  
+  updateStatus('✓ Ready!');
+  hideLoading();
+};
+
+// Load external scripts with retry
+const loadScript = (url) => {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = url;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error(`Failed to load: ${url}`));
+    document.head.appendChild(script);
   });
 };
 
-// Main initialization
-async function initApp() {
+// Main initialization with fallback
+const initApp = async () => {
   try {
-    updateStatus('⏳ Checking libraries...');
-    await checkLibrariesWithTimeout();
-    updateStatus('✓ Libraries loaded!');
-
-    const systems = {
-      digestive:{name:"ระบบย่อยอาหาร",color:0xff9800,organs:[
-        {name:"ปาก",fn:"เริ่มย่อยแป้งด้วยน้ำลายและฟัน",x:0,y:4,z:0,r:0.45},
-        {name:"หลอดอาหาร",fn:"ลำเลียงอาหารจากปากสู่กระเพาะ",x:0,y:2.5,z:0,r:0.3},
-        {name:"กระเพาะอาหาร",fn:"ย่อยโปรตีนด้วยกรด HCl และเอนไซม์",x:0,y:1,z:0,r:0.65},
-        {name:"ลำไส้เล็ก",fn:"ดูดซึมสารอาหาร 90% เข้าสู่กระแสเลือด",x:0,y:-1.5,z:0,r:0.55},
-        {name:"ลำไส้ใหญ่",fn:"ดูดซึมน้ำและขับกากอาหาร",x:0,y:-3.2,z:0,r:0.5}
-      ]},
-      respiratory:{name:"ระบบหายใจ",color:0x2196f3,organs:[
-        {name:"จมูก",fn:"กรองและทำความชื้นอากาศ",x:0,y:4.5,z:0,r:0.35},
-        {name:"หลอดลม",fn:"นำอากาศผ่านสู่ปอด",x:0,y:3,z:0,r:0.3},
-        {name:"ปอดซ้าย",fn:"แลกเปลี่ยน O₂/CO₂ มี 2 กลีบ",x:-1.5,y:1.5,z:0,r:0.7},
-        {name:"ปอดขวา",fn:"แลกเปลี่ยน O₂/CO₂ มี 3 กลีบ",x:1.5,y:1.5,z:0,r:0.75},
-        {name:"กะบังลม",fn:"กล้ามเนื้อหลักในการหายใจ",x:0,y:0,z:0,r:0.4}
-      ]},
-      circulatory:{name:"ระบบไหลเวียนเลือด",color:0xf44336,organs:[
-        {name:"หัวใจ",fn:"สูบฉีดเลือด ~5 ลิตร/นาที เต้น ~100,000 ครั้ง/วัน",x:0,y:2,z:0,r:0.75},
-        {name:"หลอดเลือดแดงใหญ่",fn:"นำเลือดที่มี O₂ ออกจากหัวใจ",x:1.2,y:0.5,z:0,r:0.35},
-        {name:"หลอดเลือดดำใหญ่",fn:"นำเลือดที่มี CO₂ เข้าสู่หัวใจ",x:-1.2,y:0.5,z:0,r:0.35},
-        {name:"เส้นเลือดฝอย",fn:"แลกเปลี่ยนสารอาหารกับเนื้อเยื่อ",x:0,y:-1.5,z:0,r:0.3}
-      ]},
-      nervous:{name:"ระบบประสาท",color:0x9c27b0,organs:[
-        {name:"สมองใหญ่",fn:"ความคิด ความจำ การเคลื่อนไหวโดยสมัครใจ",x:0,y:5,z:0,r:0.8},
-        {name:"สมองน้อย",fn:"การทรงตัวและประสานงานกล้ามเนื้อ",x:-0.8,y:3.8,z:0,r:0.45},
-        {name:"ก้านสมอง",fn:"ควบคุมหัวใจ การหายใจ และการกลืน",x:0,y:3,z:0,r:0.38},
-        {name:"ไขสันหลัง",fn:"ส่งสัญญาณระหว่างสมองและร่างกาย",x:0,y:1,z:0,r:0.25}
-      ]},
-      skeletal:{name:"ระบบโครงกระดูก",color:0xbdbdbd,organs:[
-        {name:"กะโหลกศีรษะ",fn:"ปกป้องสมอง ประกอบด้วย 22 ชิ้น",x:0,y:5.5,z:0,r:0.55},
-        {name:"กระดูกซี่โครง",fn:"ปกป้องหัวใจและปอด 12 คู่",x:0,y:2.5,z:0,r:0.65},
-        {name:"กระดูกสันหลัง",fn:"ค้ำจุนร่างกาย 33 ชิ้น",x:0,y:0.5,z:0,r:0.35},
-        {name:"กระดูกเชิงกราน",fn:"รองรับน้ำหนักและปกป้องอวัยวะอุ้งเชิงกราน",x:0,y:-1.5,z:0,r:0.55}
-      ]},
-      muscular:{name:"ระบบกล้ามเนื้อ",color:0xff5722,organs:[
-        {name:"กล้ามเนื้อหัวใจ",fn:"บีบตัวอัตโนมัติไม่หยุด ทนทานสูง",x:0,y:2.5,z:0,r:0.5},
-        {name:"กล้ามเนื้อต้นแขน",fn:"งอแขน — bicep และ tricep",x:-2,y:1.5,z:0,r:0.45},
-        {name:"กล้ามเนื้อหน้าท้อง",fn:"ปกป้องอวัยวะและรักษาท่าทาง",x:0,y:0,z:0,r:0.5},
-        {name:"กล้ามเนื้อต้นขา",fn:"รองรับน้ำหนักและเดิน/วิ่ง",x:0.8,y:-2.5,z:0,r:0.55}
-      ]},
-      endocrine:{name:"ระบบต่อมไร้ท่อ",color:0x4caf50,organs:[
-        {name:"ต่อมใต้สมอง",fn:"ควบคุมต่อมฮอร์โมนทั้งหมด — master gland",x:0,y:5,z:0,r:0.3},
-        {name:"ต่อมไทรอยด์",fn:"ควบคุมการเผาผลาญและพลังงาน",x:0,y:3.5,z:0,r:0.38},
-        {name:"ต่อมหมวกไต",fn:"ผลิตอะดรีนาลีน — สู้หรือหนี",x:-1.3,y:0.5,z:0,r:0.32},
-        {name:"ตับอ่อน",fn:"ผลิตอินซูลินและกลูคากอนควบคุมน้ำตาล",x:0.6,y:0,z:0,r:0.4},
-        {name:"ต่อมเพศ",fn:"ผลิตฮอร์โมนเพศชาย/หญิง",x:0,y:-2,z:0,r:0.35}
-      ]},
-      urinary:{name:"ระบบขับถ่าย",color:0x00bcd4,organs:[
-        {name:"ไตซ้าย",fn:"กรองเลือด 180 ลิตร/วัน ผลิตปัสสาวะ",x:-1.5,y:0.5,z:0,r:0.5},
-        {name:"ไตขวา",fn:"กรองเลือด 180 ลิตร/วัน ผลิตปัสสาวะ",x:1.5,y:0.5,z:0,r:0.5},
-        {name:"ท่อไต",fn:"ลำเลียงปัสสาวะจากไตสู่กระเพาะ",x:0,y:-0.8,z:0,r:0.2},
-        {name:"กระเพาะปัสสาวะ",fn:"เก็บปัสสาวะ 400–600 มล.",x:0,y:-2.2,z:0,r:0.48}
-      ]},
-      integumentary:{name:"ระบบผิวหนัง",color:0xffc107,organs:[
-        {name:"หนังกำพร้า",fn:"ชั้นนอกสุด ต่อต้านเชื้อโรค สร้าง melanin",x:0,y:3,z:0,r:0.5},
-        {name:"หนังแท้",fn:"มีเส้นประสาท หลอดเลือด ต่อมเหงื่อ",x:0,y:1,z:0,r:0.6},
-        {name:"ชั้นไขมัน",fn:"เก็บพลังงาน รักษาอุณหภูมิ กันกระแทก",x:0,y:-1,z:0,r:0.65}
-      ]},
-      reproductive:{name:"ระบบสืบพันธุ์",color:0xe91e63,organs:[
-        {name:"อวัยวะสืบพันธุ์",fn:"ผลิตเซลล์สืบพันธุ์สำหรับการสืบพันธุ์",x:0,y:-3,z:0,r:0.5}
-      ]}
-    };
-
-    updateStatus('⏳ Initializing 3D scene...');
-
-    const wrap = document.getElementById('canvas-wrap');
-    const canvas = document.getElementById('c');
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xeaf4ff);
-
-    const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 100);
-    camera.position.set(0, 2, 11);
-
-    const renderer = new THREE.WebGLRenderer({canvas, antialias:false, powerPreference: 'low-power'});
-    renderer.setPixelRatio(1);
-    renderer.shadowMap.enabled = false;
-
-    const OrbitControlsClass = window.OrbitControls || THREE.OrbitControls;
-    const controls = new OrbitControlsClass(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.minDistance = 4;
-    controls.maxDistance = 22;
-
-    scene.add(new THREE.AmbientLight(0xffffff, 1.6));
-    const dir = new THREE.DirectionalLight(0xffffff, 1.4);
-    dir.position.set(5, 8, 6);
-    dir.castShadow = false;
-    scene.add(dir);
-
-    let meshes = [], currentKey = null, simRunning = false;
-
-    function resize(){
-      const w = wrap.clientWidth, h = wrap.clientHeight;
-      camera.aspect = w/h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
-    }
-    resize();
-    new ResizeObserver(resize).observe(wrap);
-
-    function clearScene(){ meshes.forEach(m=>scene.remove(m)); meshes=[]; }
-
-    function loadSystem(key){
-      clearScene(); currentKey = key;
-      const sys = systems[key];
-      sys.organs.forEach(o=>{
-        const geometry = new THREE.SphereGeometry(o.r||0.5, 16, 16);
-        const material = new THREE.MeshStandardMaterial({color:sys.color, metalness:0.05, roughness:0.55, transparent:false});
-        const mesh = new THREE.Mesh(geometry, material);
-        mesh.position.set(o.x, o.y, o.z);
-        mesh.userData = o;
-        scene.add(mesh);
-        meshes.push(mesh);
-      });
-      setInfo(`<h3>${sys.name}</h3><p>${sys.organs.length} อวัยวะ — คลิก sphere เพื่อดูรายละเอียด<br>ลากเมาส์หมุน | เลื่อนล้อซูม</p>`);
-      document.querySelectorAll('#menu button').forEach(b=>{
-        b.className = b.dataset.key===key ? 'active' : '';
-      });
-    }
-
-    function setInfo(html){ document.getElementById('info').innerHTML=html; }
-
-    const menu = document.getElementById('menu');
-    for(const key in systems){
-      const btn = document.createElement('button');
-      btn.dataset.key = key;
-      btn.textContent = systems[key].name;
-      btn.onclick = ()=>loadSystem(key);
-      menu.appendChild(btn);
-    }
-
-    const raycaster = new THREE.Raycaster();
-    const mouse = new THREE.Vector2();
-    const tooltip = document.getElementById('tooltip');
-    let hovered = null;
-
-    canvas.addEventListener('mousemove', e=>{
-      const r = canvas.getBoundingClientRect();
-      mouse.x = ((e.clientX-r.left)/r.width)*2-1;
-      mouse.y = -((e.clientY-r.top)/r.height)*2+1;
-      raycaster.setFromCamera(mouse, camera);
-      const hits = raycaster.intersectObjects(meshes);
-      if(hits.length){
-        const o = hits[0].object.userData;
-        tooltip.style.display='block';
-        tooltip.style.left=(e.clientX-wrap.getBoundingClientRect().left+12)+'px';
-        tooltip.style.top=(e.clientY-wrap.getBoundingClientRect().top-30)+'px';
-        tooltip.textContent=o.name;
-        if(hovered!==hits[0].object){
-          if(hovered) hovered.material.emissive.setHex(0x000000);
-          hovered=hits[0].object;
-          hovered.material.emissive.setHex(0x333333);
-        }
-        canvas.style.cursor='pointer';
-      } else {
-        tooltip.style.display='none';
-        if(hovered){hovered.material.emissive.setHex(0x000000);hovered=null;}
-        canvas.style.cursor='default';
+    updateStatus('⏳ Loading Three.js...');
+    
+    let threeLoaded = false;
+    for (const url of CONFIG.CDN_URLS) {
+      try {
+        await loadScript(url);
+        threeLoaded = true;
+        break;
+      } catch (e) {
+        console.warn(`CDN failed: ${url}`);
       }
-    });
-
-    canvas.addEventListener('click', e=>{
-      const r = canvas.getBoundingClientRect();
-      mouse.x = ((e.clientX-r.left)/r.width)*2-1;
-      mouse.y = -((e.clientY-r.top)/r.height)*2+1;
-      raycaster.setFromCamera(mouse, camera);
-      const hits = raycaster.intersectObjects(meshes);
-      if(hits.length){
-        const o = hits[0].object.userData;
-        setInfo(`<h3>${o.name}</h3><p>${o.fn}</p>`);
-      }
-    });
-
-    document.getElementById('sim-btn').onclick = async ()=>{
-      if(simRunning) return;
-      simRunning=true;
-      const btn=document.getElementById('sim-btn');
-      btn.disabled=true; btn.textContent='⏳ กำลังทำงาน...';
-      const steps=['🔴 เริ่มต้นระบบ','🟡 อวัยวะรับสัญญาณ','🟠 ประมวลผลข้อมูล','🔵 ส่งสัญญาณตอบสนอง','🟢 เสร็จสิ้น ✓'];
-      for(let i=0;i<steps.length;i++){
-        setInfo(`<h3>${steps[i]}</h3><p>ขั้นตอน ${i+1}/${steps.length}</p>`);
-        meshes.forEach(m=>m.material.emissive.setHex(i===steps.length-1?0x002200:0x221100));
-        await new Promise(r=>setTimeout(r,1000));
-      }
-      meshes.forEach(m=>m.material.emissive.setHex(0x000000));
-      btn.disabled=false; btn.textContent='▶ เริ่ม Simulation';
-      simRunning=false;
-    };
-
-    function animate(){
-      requestAnimationFrame(animate);
-      controls.update();
-      meshes.forEach((m,i)=>{ m.rotation.y+=0.004+i*0.001; });
-      renderer.render(scene,camera);
     }
-    animate();
-    loadSystem('digestive');
 
-    updateStatus('✓ Ready!');
-    setTimeout(() => {
-      document.getElementById('loading').style.display = 'none';
-      document.getElementById('app').classList.add('ready');
-    }, 500);
+    if (!threeLoaded) {
+      throw new Error('Could not load Three.js from any CDN');
+    }
 
+    updateStatus('⏳ Loading OrbitControls...');
+    try {
+      await loadScript(CONFIG.ORBIT_URLS[0]);
+    } catch (e) {
+      await loadScript(CONFIG.ORBIT_URLS[1]);
+    }
+
+    await init3DMode();
   } catch (error) {
-    showError(error.message || 'Failed to initialize application');
+    console.error('3D mode failed:', error);
+    showError('3D mode unavailable. Using fallback mode...');
+    
+    // Fallback mode
+    setTimeout(() => {
+      try {
+        const systems = {
+          digestive:{name:"ระบบย่อยอาหาร",color:0xff9800,organs:[
+            {name:"ปาก",fn:"เริ่มย่อยแป้งด้วยน้ำลายและฟัน"},
+            {name:"หลอดอาหาร",fn:"ลำเลียงอาหารจากปากสู่กระเพาะ"},
+            {name:"กระเพาะอาหาร",fn:"ย่อยโปรตีนด้วยกรด HCl และเอนไซม์"},
+            {name:"ลำไส้เล็ก",fn:"ดูดซึมสารอาหาร 90% เข้าสู่กระแสเลือด"},
+            {name:"ลำไส้ใหญ่",fn:"ดูดซึมน้ำและขับกากอาหาร"}
+          ]},
+          respiratory:{name:"ระบบหายใจ",color:0x2196f3,organs:[
+            {name:"จมูก",fn:"กรองและทำความชื้นอากาศ"},
+            {name:"หลอดลม",fn:"นำอากาศผ่านสู่ปอด"},
+            {name:"ปอดซ้าย",fn:"แลกเปลี่ยน O₂/CO₂ มี 2 กลีบ"},
+            {name:"ปอดขวา",fn:"แลกเปลี่ยน O₂/CO₂ มี 3 กลีบ"},
+            {name:"กะบังลม",fn:"กล้ามเนื้อหลักในการหายใจ"}
+          ]},
+          circulatory:{name:"ระบบไหลเวียนเลือด",color:0xf44336,organs:[
+            {name:"หัวใจ",fn:"สูบฉีดเลือด ~5 ลิตร/นาที เต้น ~100,000 ครั้ง/วัน"},
+            {name:"หลอดเลือดแดงใหญ่",fn:"นำเลือดที่มี O₂ ออกจากหัวใจ"},
+            {name:"หลอดเลือดดำใหญ่",fn:"นำเลือดที่มี CO₂ เข้าสู่หัวใจ"},
+            {name:"เส้นเลือดฝอย",fn:"แลกเปลี่ยนสารอาหารกับเนื้อเยื่อ"}
+          ]},
+          nervous:{name:"ระบบประสาท",color:0x9c27b0,organs:[
+            {name:"สมองใหญ่",fn:"ความคิด ความจำ การเคลื่อนไหวโดยสมัครใจ"},
+            {name:"สมองน้อย",fn:"การทรงตัวและประสานงานกล้ามเนื้อ"},
+            {name:"ก้านสมอง",fn:"ควบคุมหัวใจ การหายใจ และการกลืน"},
+            {name:"ไขสันหลัง",fn:"ส่งสัญญาณระหว่างสมองและร่างกาย"}
+          ]},
+          skeletal:{name:"ระบบโครงกระดูก",color:0xbdbdbd,organs:[
+            {name:"กะโหลกศีรษะ",fn:"ปกป้องสมอง ประกอบด้วย 22 ชิ้น"},
+            {name:"กระดูกซี่โครง",fn:"ปกป้องหัวใจและปอด 12 คู่"},
+            {name:"กระดูกสันหลัง",fn:"ค้ำจุนร่างกาย 33 ชิ้น"},
+            {name:"กระดูกเชิงกราน",fn:"รองรับน้ำหนักและปกป้องอวัยวะอุ้งเชิงกราน"}
+          ]},
+          muscular:{name:"ระบบกล้ามเนื้อ",color:0xff5722,organs:[
+            {name:"กล้ามเนื้อหัวใจ",fn:"บีบตัวอัตโนมัติไม่หยุด ทนทานสูง"},
+            {name:"กล้ามเนื้อต้นแขน",fn:"งอแขน — bicep และ tricep"},
+            {name:"กล้ามเนื้อหน้าท้อง",fn:"ปกป้องอวัยวะและรักษาท่าทาง"},
+            {name:"กล้ามเนื้อต้นขา",fn:"รองรับน้ำหนักและเดิน/วิ่ง"}
+          ]},
+          endocrine:{name:"ระบบต่อมไร้ท่อ",color:0x4caf50,organs:[
+            {name:"ต่อมใต้สมอง",fn:"ควบคุมต่อมฮอร์โมนทั้งหมด — master gland"},
+            {name:"ต่อมไทรอยด์",fn:"ควบคุมการเผาผลาญและพลังงาน"},
+            {name:"ต่อมหมวกไต",fn:"ผลิตอะดรีนาลีน — สู้หรือหนี"},
+            {name:"ตับอ่อน",fn:"ผลิตอินซูลินและกลูคากอนควบคุมน้ำตาล"},
+            {name:"ต่อมเพศ",fn:"ผลิตฮอร์โมนเพศชาย/หญิง"}
+          ]},
+          urinary:{name:"ระบบขับถ่าย",color:0x00bcd4,organs:[
+            {name:"ไตซ้าย",fn:"กรองเลือด 180 ลิตร/วัน ผลิตปัสสาวะ"},
+            {name:"ไตขวา",fn:"กรองเลือด 180 ลิตร/วัน ผลิตปัสสาวะ"},
+            {name:"ท่อไต",fn:"ลำเลียงปัสสาวะจากไตสู่กระเพาะ"},
+            {name:"กระเพาะปัสสาวะ",fn:"เก็บปัสสาวะ 400–600 มล."}
+          ]},
+          integumentary:{name:"ระบบผิวหนัง",color:0xffc107,organs:[
+            {name:"หนังกำพร้า",fn:"ชั้นนอกสุด ต่อต้านเชื้อโรค สร้าง melanin"},
+            {name:"หนังแท้",fn:"มีเส้นประสาท หลอดเลือด ต่อมเหงื่อ"},
+            {name:"ชั้นไขมัน",fn:"เก็บพลังงาน รักษาอุณหภูมิ กันกระแทก"}
+          ]},
+          reproductive:{name:"ระบบสืบพันธุ์",color:0xe91e63,organs:[
+            {name:"อวัยวะสืบพันธุ์",fn:"ผลิตเซลล์สืบพันธุ์สำหรับการสืบพันธุ์"}
+          ]}
+        };
+        initFallbackMode(systems);
+      } catch (e) {
+        showError('Both 3D and fallback modes failed. Please refresh the page.');
+      }
+    }, 500);
   }
-}
+};
 
-// Start with proper error handling
-updateStatus('⏳ Loading Three.js from CDN...');
+// Start initialization with timeout
 setTimeout(() => {
+  updateStatus('⏳ Connecting to libraries...');
   initApp();
-}, 1000);
+}, 500);
+
+// Force timeout
+setTimeout(() => {
+  if (DOM.loading.style.display !== 'none') {
+    showError('Loading timeout - switching to fallback mode');
+    initApp();
+  }
+}, CONFIG.MAX_LOAD_TIME);
 </script>
 </body>
 </html>
